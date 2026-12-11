@@ -1,0 +1,6 @@
+Host APP:
+All the commands have been implemented and tested.
+Added some host functions, such as automatically reading and displaying the current connection after connecting to the serial port.
+>MCU:
+Implemented some functions that had not yet been realized in the arc_host (related to the commands).
+DoIP automatic connection has been implemented and briefly tested.

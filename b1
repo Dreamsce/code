@@ -1,0 +1,371 @@
+#include "stdafx.h"
+#include "RoundEdit.h"
+
+IMPLEMENT_DYNAMIC(CRoundEdit, CEdit)
+
+BEGIN_MESSAGE_MAP(CRoundEdit, CEdit)
+    ON_WM_CREATE()
+    ON_WM_NCCALCSIZE()
+    ON_WM_NCPAINT()
+    ON_WM_SIZE()
+    ON_WM_SETFOCUS()
+    ON_WM_KILLFOCUS()
+    ON_WM_CTLCOLOR_REFLECT()      // 反射 WM_CTLCOLOREDIT / WM_CTLCOLORSTATIC
+END_MESSAGE_MAP()
+
+//----------------------------------------------------------------------
+CRoundEdit::CRoundEdit()
+{
+    m_nRadius        = 8;
+    m_nBorderWidth   = 1;
+    m_clrBorder      = RGB(0xD9, 0xD9, 0xD9);
+    m_clrBorderFocus = RGB(0xD9, 0xD9, 0xD9);
+    m_clrBack        = RGB(0xFF, 0xFF, 0xFF);
+    m_clrText        = RGB(0x1E, 0x1E, 0x1E);
+    m_bFocused       = FALSE;
+    m_bVCenter       = TRUE;
+    m_rcPadding.SetRect(8, 2, 8, 2);     // 左、上、右、下
+}
+
+CRoundEdit::~CRoundEdit()
+{
+}
+
+//----------------------------------------------------------------------
+// 子类化完成 / 动态创建完成
+//----------------------------------------------------------------------
+void CRoundEdit::PreSubclassWindow()
+{
+    CEdit::PreSubclassWindow();
+    InitControl();
+}
+
+int CRoundEdit::OnCreate(LPCREATESTRUCT lpCreateStruct)
+{
+    int nRet = CEdit::OnCreate(lpCreateStruct);
+    if (nRet == 0)
+        InitControl();
+    return nRet;
+}
+
+void CRoundEdit::InitControl()
+{
+    // 去掉系统自带的边框（否则会画出方框，圆角就白做了）
+    ModifyStyle(WS_BORDER, 0);
+    ModifyStyleEx(WS_EX_CLIENTEDGE | WS_EX_STATICEDGE, 0);
+
+    UpdateLayout();      // 触发 WM_NCCALCSIZE，重新计算客户区
+    UpdateRegion();      // 设置圆角裁剪区域
+    RedrawAll();
+}
+
+//----------------------------------------------------------------------
+// 对外接口
+//----------------------------------------------------------------------
+void CRoundEdit::SetRadius(int nRadius)
+{
+    if (nRadius < 0) nRadius = 0;
+    m_nRadius = nRadius;
+    UpdateRegion();
+    RedrawAll();
+}
+
+void CRoundEdit::SetBorderWidth(int nWidth)
+{
+    if (nWidth < 0) nWidth = 0;
+    m_nBorderWidth = nWidth;
+    UpdateLayout();      // 边框宽度变了，客户区要重新计算
+    RedrawAll();
+}
+
+void CRoundEdit::SetBorderColor(COLORREF clr)
+{
+    m_clrBorder = clr;
+    RedrawAll();
+}
+
+void CRoundEdit::SetFocusBorderColor(COLORREF clr)
+{
+    m_clrBorderFocus = clr;
+    RedrawFrame();
+}
+
+void CRoundEdit::SetBackgroundColor(COLORREF clr)
+{
+    m_clrBack = clr;
+    if (m_brBack.GetSafeHandle() != NULL)
+        m_brBack.DeleteObject();
+    m_brBack.CreateSolidBrush(m_clrBack);
+    RedrawAll();
+}
+
+void CRoundEdit::SetTextColor(COLORREF clr)
+{
+    m_clrText = clr;
+    if (GetSafeHwnd() != NULL)
+        Invalidate();     // 只需重绘文字区域
+}
+
+void CRoundEdit::SetPadding(int nLeft, int nTop, int nRight, int nBottom)
+{
+    m_rcPadding.SetRect(nLeft, nTop, nRight, nBottom);
+    UpdateLayout();
+    RedrawAll();
+}
+
+void CRoundEdit::EnableVCenter(BOOL bEnable)
+{
+    m_bVCenter = bEnable;
+    UpdateLayout();
+    RedrawAll();
+}
+
+void CRoundEdit::UpdateLayout()
+{
+    if (GetSafeHwnd() == NULL)
+        return;
+    // SWP_FRAMECHANGED 会让系统重新发送 WM_NCCALCSIZE
+    SetWindowPos(NULL, 0, 0, 0, 0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
+
+//----------------------------------------------------------------------
+// 计算客户区：四周留出「边框 + 内边距」，单行时顺便做垂直居中
+//----------------------------------------------------------------------
+void CRoundEdit::OnNcCalcSize(BOOL bCalcValidRects, NCCALCSIZE_PARAMS* lpncsp)
+{
+    CEdit::OnNcCalcSize(bCalcValidRects, lpncsp);
+
+    LPRECT pRect = NULL;
+    if (bCalcValidRects)
+        pRect = &lpncsp->rgrc[0];          // 新窗口矩形
+    else
+        pRect = reinterpret_cast<LPRECT>(lpncsp);
+
+    CRect rcWin(pRect);                    // 保存原始窗口尺寸
+
+    const int nLeft   = m_nBorderWidth + m_rcPadding.left;
+    const int nTop    = m_nBorderWidth + m_rcPadding.top;
+    const int nRight  = m_nBorderWidth + m_rcPadding.right;
+    const int nBottom = m_nBorderWidth + m_rcPadding.bottom;
+
+    pRect->left   += nLeft;
+    pRect->right  -= nRight;
+    pRect->bottom -= nBottom;
+
+    // 单行 Edit：让文字垂直居中（系统默认是贴着客户区顶部画的）
+    if (m_bVCenter && (GetStyle() & ES_MULTILINE) == 0)
+    {
+        int nClientH = rcWin.Height() - nTop - nBottom;
+        int nTextH   = GetTextHeight();
+        if (nTextH > 0 && nTextH < nClientH)
+            pRect->top = rcWin.top + nTop + (nClientH - nTextH) / 2;
+        else
+            pRect->top = rcWin.top + nTop;
+    }
+    else
+    {
+        pRect->top = rcWin.top + nTop;
+    }
+}
+
+//----------------------------------------------------------------------
+// 自绘非客户区：填充背景 + 画抗锯齿圆角边框
+//----------------------------------------------------------------------
+void CRoundEdit::OnNcPaint()
+{
+    // 注意：这里不调用 CEdit::OnNcPaint()，避免系统画出默认方框
+
+    CRect rcWin;
+    GetWindowRect(&rcWin);
+
+    CWindowDC dc(this);                    // DC 原点在窗口左上角，且已被圆角区域裁剪
+
+    CRect rc(0, 0, rcWin.Width(), rcWin.Height());
+
+    // 1) 填充背景（圆角外的部分会被区域自动裁掉，露出父窗口背景 => 真圆角）
+    CBrush brBack(m_clrBack);
+    dc.FillRect(&rc, &brBack);
+
+    // 2) 画圆角边框
+    DrawRoundBorder(&dc, rc, m_bFocused ? m_clrBorderFocus : m_clrBorder);
+}
+
+void CRoundEdit::DrawRoundBorder(CDC* pDC, const CRect& rc, COLORREF clr)
+{
+    if (m_nBorderWidth <= 0)
+        return;
+
+    ULONG_PTR nToken = CGdiPlusAutoInit::GetToken();
+    if (nToken == 0)
+        return;
+
+    using namespace Gdiplus;
+
+    Graphics gfx(pDC->m_hDC);
+    gfx.SetSmoothingMode(SmoothingModeAntiAlias);
+    gfx.SetPixelOffsetMode(PixelOffsetModeHalf);   // 线条居中于像素，边缘更平滑
+
+    const REAL fW = (REAL)rc.Width();
+    const REAL fH = (REAL)rc.Height();
+    const REAL fB = (REAL)m_nBorderWidth;
+
+    // 半径不能超过短边的一半
+    REAL fR = (REAL)m_nRadius;
+    if (fR > (min(fW, fH) - fB) / 2.0f)
+        fR = max(0.0f, (min(fW, fH) - fB) / 2.0f);
+
+    // 边框路径：整体内缩半个线宽，保证描边完全落在窗口内
+    RectF rcPath(fB / 2.0f, fB / 2.0f, fW - fB, fH - fB);
+
+    GraphicsPath path;
+    if (fR < 0.5f)
+    {
+        path.AddRectangle(rcPath);
+    }
+    else
+    {
+        const REAL fD = fR * 2.0f;
+        path.StartFigure();
+        path.AddArc(rcPath.X,                    rcPath.Y,                     fD, fD, 180.0f, 90.0f); // 左上
+        path.AddArc(rcPath.GetRight() - fD,      rcPath.Y,                     fD, fD, 270.0f, 90.0f); // 右上
+        path.AddArc(rcPath.GetRight() - fD,      rcPath.GetBottom() - fD,      fD, fD,   0.0f, 90.0f); // 右下
+        path.AddArc(rcPath.X,                    rcPath.GetBottom() - fD,      fD, fD,  90.0f, 90.0f); // 左下
+        path.CloseFigure();
+    }
+
+    Pen pen(Color(255, GetRValue(clr), GetGValue(clr), GetBValue(clr)), fB);
+    gfx.DrawPath(&pen, &path);
+}
+
+//----------------------------------------------------------------------
+// 颜色：文字色 / 背景色（通过反射的 WM_CTLCOLOREDIT 实现）
+//----------------------------------------------------------------------
+HBRUSH CRoundEdit::CtlColor(CDC* pDC, UINT /*nCtlColor*/)
+{
+    if (m_brBack.GetSafeHandle() == NULL)
+        m_brBack.CreateSolidBrush(m_clrBack);
+
+    pDC->SetTextColor(m_clrText);
+    pDC->SetBkColor(m_clrBack);
+    pDC->SetBkMode(TRANSPARENT);
+
+    return (HBRUSH)m_brBack.GetSafeHandle();
+}
+
+//-----------------------------------------------------
+
+
+
+
+#pragma once
+
+#include <afxwin.h>
+#include <gdiplus.h>
+#pragma comment(lib, "gdiplus.lib")
+
+//======================================================================
+// GDI+ 懒加载初始化（进程生命周期内只初始化一次，无需在 App 里手动调用）
+//======================================================================
+class CGdiPlusAutoInit
+{
+public:
+    static ULONG_PTR GetToken()
+    {
+        static ULONG_PTR s_nToken = 0;
+        static BOOL      s_bInited = FALSE;
+        if (!s_bInited)
+        {
+            s_bInited = TRUE;
+            Gdiplus::GdiplusStartupInput input;
+            if (Gdiplus::GdiplusStartup(&s_nToken, &input, NULL) != Gdiplus::Ok)
+                s_nToken = 0;
+        }
+        return s_nToken;
+    }
+};
+
+//======================================================================
+// 圆角 Edit 控件（真圆角：SetWindowRgn 裁剪 + GDI+ 抗锯齿边框）
+//
+// 用法：
+//   1. 对话框模板里放一个 Edit Control，去掉 Border 属性（可选，代码里也会自动去掉）
+//   2. 成员变量 CRoundEdit m_edit; 并 DDX_Control(pDX, IDC_EDIT1, m_edit);
+//   3. 在 OnInitDialog() 里调用 SetRadius / SetBorderColor 等接口
+//
+// 注意：
+//   - 必须通过 DDX_Control / SubclassDlgItem 子类化，父窗口需为 MFC 的 CWnd/CDialog，
+//     这样 WM_CTLCOLOREDIT 才会被反射到本控件（否则取不到文字/背景色）。
+//   - 不建议给带滚动条的多行 Edit 使用（滚动条会被内边距挤掉）。
+//======================================================================
+class CRoundEdit : public CEdit
+{
+    DECLARE_DYNAMIC(CRoundEdit)
+
+public:
+    CRoundEdit();
+    virtual ~CRoundEdit();
+
+public:
+    //------------------------------------------------------------------
+    // 对外接口
+    //------------------------------------------------------------------
+    void SetRadius(int nRadius);                        // 圆角半径（像素）
+    void SetBorderWidth(int nWidth);                    // 边框宽度（0 = 无边框）
+    void SetBorderColor(COLORREF clr);                  // 边框颜色
+    void SetFocusBorderColor(COLORREF clr);             // 获得焦点时的边框颜色
+    void SetBackgroundColor(COLORREF clr);              // 背景颜色
+    void SetTextColor(COLORREF clr);                    // 文字颜色
+    void SetPadding(int nLeft, int nTop, int nRight, int nBottom); // 文字内边距
+    void EnableVCenter(BOOL bEnable = TRUE);            // 单行文字是否垂直居中
+    void UpdateLayout();                                // 字体等改变后调用，重新计算布局
+
+    int       GetRadius() const      { return m_nRadius; }
+    int       GetBorderWidth() const { return m_nBorderWidth; }
+    COLORREF  GetBorderColor() const { return m_clrBorder; }
+    COLORREF  GetBackColor() const   { return m_clrBack; }
+    COLORREF  GetTextColor() const   { return m_clrText; }
+
+protected:
+    //------------------------------------------------------------------
+    // 消息处理
+    //------------------------------------------------------------------
+    afx_msg int     OnCreate(LPCREATESTRUCT lpCreateStruct);
+    afx_msg void    OnNcCalcSize(BOOL bCalcValidRects, NCCALCSIZE_PARAMS* lpncsp);
+    afx_msg void    OnNcPaint();
+    afx_msg void    OnSize(UINT nType, int cx, int cy);
+    afx_msg void    OnSetFocus(CWnd* pOldWnd);
+    afx_msg void    OnKillFocus(CWnd* pNewWnd);
+    // 反射的 WM_CTLCOLOREDIT / WM_CTLCOLORSTATIC
+    afx_msg HBRUSH  CtlColor(CDC* pDC, UINT nCtlColor);
+
+    virtual void PreSubclassWindow();
+
+    DECLARE_MESSAGE_MAP()
+
+protected:
+    //------------------------------------------------------------------
+    // 内部实现
+    //------------------------------------------------------------------
+    void    InitControl();          // 去掉系统边框、设置圆角区域
+    void    UpdateRegion();         // 重新设置圆角裁剪区域
+    void    RedrawAll();            // 重绘整个窗口（含非客户区）
+    void    RedrawFrame();          // 只重绘边框（焦点切换时用）
+    int     GetTextHeight();        // 当前字体的高度
+    void    DrawRoundBorder(CDC* pDC, const CRect& rc, COLORREF clr);
+
+protected:
+    //------------------------------------------------------------------
+    // 属性
+    //------------------------------------------------------------------
+    int         m_nRadius;          // 圆角半径
+    int         m_nBorderWidth;     // 边框宽度
+    COLORREF    m_clrBorder;        // 边框颜色
+    COLORREF    m_clrBorderFocus;   // 焦点边框颜色
+    COLORREF    m_clrBack;          // 背景颜色
+    COLORREF    m_clrText;          // 文字颜色
+    CRect       m_rcPadding;        // 文字内边距（left/top/right/bottom 为边距值）
+    BOOL        m_bFocused;         // 是否有焦点
+    BOOL        m_bVCenter;         // 单行是否垂直居中
+    CBrush      m_brBack;           // 背景画刷（供 CtlColor 返回）
+};
